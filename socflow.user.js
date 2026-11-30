@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.1
+// @version      0.3.2
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -86,6 +86,9 @@
           },
         },
         '2001713': { // CAMARADA ADM - GRUPO CAMARADA (Tórax, Abdômen, Exame Físico Especial)
+          secoes: ['Exame Físico', 'Abdômen'],
+        },
+        '156677': { // BMC MAQUINAS EQUIPAMENTOS PESADOS (mesmo formulário da CAMARADA)
           secoes: ['Exame Físico', 'Abdômen'],
         },
         '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
