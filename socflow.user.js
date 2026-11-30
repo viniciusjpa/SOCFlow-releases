@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.0
+// @version      0.3.1
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -85,6 +85,13 @@
             'MMII': 'VARIZES EM MMII',
           },
         },
+        '2001713': { // CAMARADA ADM - GRUPO CAMARADA (Tórax, Abdômen, Exame Físico Especial)
+          secoes: ['Exame Físico', 'Abdômen'],
+        },
+        '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
+          secoes: ['PREENCHIMENTO MÉDICO'],
+          respostas: { 'Conclusão': 'Apto' },
+        },
       },
       // Padrão (não SOCNET): anamnese abaixo (se vazia) e questionário normal/nega,
       // com estas respostas fixas por pergunta (início do texto da pergunta -> opção):
@@ -133,16 +140,28 @@
     });
   }
 
+  /**
+   * Aviso no canto da janela do topo; some sozinho (3 s, erro 10 s) ou com um clique.
+   * Mostrado pela instância do SOCFlow da janela do topo: se o timer e o clique fossem
+   * funções deste frame, o Chrome deixaria de executá-los quando ele recarregasse
+   * (o aviso ficaria na tela até recarregar a página).
+   */
   function toast(msg, isError = false) {
-    const doc = window.top.document;
-    const el = doc.createElement('div');
-    el.textContent = 'SOCFlow: ' + msg;
-    el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:6px;' +
-      'font:13px sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + (isError ? '#c62828' : '#2e7d32');
-    doc.body.appendChild(el);
-    // Timer na janela do topo: o frame que chamou pode recarregar e levar o timer junto.
-    doc.defaultView.setTimeout(() => el.remove(), isError ? 10000 : 3000);
     (isError ? console.error : console.log)(LOG, msg);
+    const topo = window.top.__socflow;
+    if (topo && topo.mostrarAviso && window.top !== window) topo.mostrarAviso(msg, isError);
+    else mostrarAviso(msg, isError);
+  }
+
+  function mostrarAviso(msg, isError) {
+    const el = document.createElement('div');
+    el.textContent = 'SOCFlow: ' + msg;
+    el.title = 'Clique para fechar';
+    el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:6px;cursor:pointer;' +
+      'font:13px sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + (isError ? '#c62828' : '#2e7d32');
+    el.addEventListener('click', () => el.remove());
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), isError ? 10000 : 3000);
   }
 
   // Passo pendente entre recarregamentos do frame (alterar/gravar recarregam a página).
@@ -242,14 +261,37 @@
     gerar: ['pcBotaoProximo', 'Gerar PDF no SOCGED'],
     assinar: ['pcBotaoConcluir', 'Assinar PDF Digitalmente'],
   };
-  /** Botão do assistente visível e habilitado (sem .gray); pelo texto se a tela não usar as classes. */
+  /**
+   * Botão do assistente visível e habilitado; pelo texto se a tela não usar as classes.
+   * Desabilitado = classe "botaoInstalacao-gray" (atendimentoCompleto.js do SOC, enquanto um passo carrega).
+   */
   const botaoWizard = (passo) => {
     const [cls, texto] = WIZARD[passo];
     const porClasse = [...document.querySelectorAll('.botaoInstalacao.' + cls)];
     const lista = porClasse.length ? porClasse : [...document.querySelectorAll('.botaoInstalacao')]
       .filter((e) => norm(e.innerText) === norm(texto));
-    return lista.find((e) => visible(e) && !e.classList.contains('gray'));
+    return lista.find((e) => visible(e) && !e.classList.contains('botaoInstalacao-gray') && !e.classList.contains('gray'));
   };
+
+  /**
+   * PDFs gerados pelo passo "Gerar PDF no SOCGED" (global `arquivoGed` do atendimentoCompleto.js).
+   * Sem eles, "Assinar PDF Digitalmente" quebra no SOC (TypeError em getArquivosParaAssinaturaDigital)
+   * e a janela de certificados nunca abre.
+   */
+  const pdfsGerados = () => {
+    const a = window.arquivoGed;
+    return Array.isArray(a) && a.some(Boolean);
+  };
+
+  /** Estado do assistente no console, para diagnosticar quando o SOC pula a geração do PDF. */
+  function diagnosticoWizard() {
+    const passos = [1, 2, 3].map((n) => {
+      const p = document.querySelector('#processoCompletoConteudo .md-stepper-horizontal .passo' + n);
+      return `passo${n}: ${p ? p.className : '-'}`;
+    });
+    const botoes = Object.keys(WIZARD).map((k) => `${k}: ${botaoWizard(k) ? 'habilitado' : '-'}`);
+    log('assistente de assinatura —', passos.join(' | '), '|', botoes.join(' | '), '| arquivoGed:', window.arquivoGed);
+  }
 
   /**
    * Abre o assistente de assinatura (botão "Capturar biometria, criar pdf e assinar digitalmente",
@@ -270,8 +312,16 @@
 
   /** Gerar PDF no SOCGED → Assinar PDF Digitalmente → certificado → Iniciar Assinatura. Para aí. */
   async function gerarEAssinar(timeoutGerar = CONFIG.timeoutMs) {
-    (await waitFor(() => botaoWizard('gerar'), '"Gerar PDF no SOCGED"', timeoutGerar)).click();
-    (await waitFor(() => botaoWizard('assinar'), '"Assinar PDF Digitalmente"')).click();
+    // Se o assistente já passou da geração (Assinar habilitado), não há "Gerar" para clicar.
+    const gerar = await waitFor(() => botaoWizard('gerar') || botaoWizard('assinar'), '"Gerar PDF no SOCGED"', timeoutGerar);
+    if (gerar === botaoWizard('gerar')) gerar.click();
+    // "Assinar" só depois que o SOC terminar de gerar (fica cinza enquanto gera) e houver PDF.
+    const assinar = await waitFor(() => botaoWizard('assinar'), '"Assinar PDF Digitalmente"');
+    if (!await waitFor(pdfsGerados, 'PDF gerado', 5000).catch(() => false)) {
+      diagnosticoWizard();
+      throw new Error('o SOC liberou "Assinar" sem ter gerado o PDF — feche o assistente e tente de novo (detalhes no console)');
+    }
+    assinar.click();
     const combo = await waitFor(() => visivelPorId('combo_certificados'), 'lista de certificados');
     const { operador, certificado } = CONFIG.assinatura;
     const opt = [...combo.options].find((o) => certificado
@@ -309,9 +359,12 @@
       const captura = () => visivelPorId('btn-cancelar-biometria');
       await waitFor(captura, 'janela de captura', 15000).catch(() => {});
       await waitFor(() => !captura(), 'captura da digital', 5 * 60000);
-      // Após a captura segue para "Gerar PDF no SOCGED"; se o assistente liberar "Avançar", clica.
-      const prox = await waitFor(() => botaoWizard('gerar') || botaoWizard('avancar'), '"Gerar PDF no SOCGED"');
-      if (prox === botaoWizard('avancar')) prox.click();
+      // A janela fecha antes de o SOC confirmar a digital: espera o passo 1 sair de "active"
+      // (confirmado, ou "Avançar" clicado por você). Não clica em "Avançar": se a confirmação
+      // chegasse depois, o SOC pularia para "Assinar" sem gerar o PDF (o F8 travava assim).
+      const passo1 = () => document.querySelector('#processoCompletoConteudo .md-stepper-horizontal .passo1');
+      await waitFor(() => !(passo1() && passo1().classList.contains('active')) &&
+        (botaoWizard('gerar') || botaoWizard('assinar')), 'confirmação da digital');
     }
     await gerarEAssinar();
   }
@@ -412,26 +465,35 @@
   const NORMAL_PADRAO = { radio: /^(NORMAL|NEGATIVO)/, checkbox: /^(NORMAL|NEGA)/ };
   const NORMAL_SOCNET = { radio: /^(NORMAL|NEGA|NÃO$|SEM ALTERA)/, checkbox: /^(NORMAL|NEGA|NÃO$|SEM ALTERA)/ };
 
-  /** Radio normal do grupo; num par "<descrição normal> | Alterado", a descrição. */
-  function radioNormal(radios, re) {
-    const alvo = radios.find((r) => re.test(rotuloOpcao(r)));
-    if (alvo || radios.length !== 2) return alvo;
-    const outros = radios.filter((r) => rotuloOpcao(r) !== 'ALTERADO');
+  /** Opção normal de um grupo; num par "<descrição normal> | Alterado", a descrição. */
+  function opcaoNormal(opcoes, re) {
+    const alvo = opcoes.find((r) => re.test(rotuloOpcao(r)));
+    if (alvo || opcoes.length !== 2) return alvo;
+    const outros = opcoes.filter((r) => rotuloOpcao(r) !== 'ALTERADO');
     return outros.length === 1 ? outros[0] : undefined;
   }
 
+  /** Marcado com resposta de verdade: "Não avaliado" (padrão de alguns formulários SOCNET) conta como vazio. */
+  const respondido = (i) => i.checked && !/^NÃO AVALIADO/.test(rotuloOpcao(i));
+
   /**
-   * Preenche um bloco (subgrupo) só se nada nele estiver respondido.
+   * Preenche o que estiver vazio num bloco (subgrupo). Bloco com uma pergunta: só se nada nele
+   * estiver respondido. Bloco com várias perguntas (radios), ex. "EXAME FÍSICO" da Brasanitas:
+   * cada pergunta vazia; as caixas de seleção, só se nenhuma estiver marcada.
    * Radios: resposta configurada (pela pergunta, título do bloco ou seção); sem ela, a opção
-   * normal se `normal` for dado. Checkboxes: as opções normais. Nunca desmarca nada.
+   * normal se `normal` for dado. Checkboxes: as opções normais. Nunca desmarca nada
+   * (um radio "Não avaliado" é trocado pela opção normal).
    */
   function preencherBloco({ t, secao, titulo }, cont, respostas, normal) {
     const inputs = [...t.querySelectorAll('input[type=radio],input[type=checkbox]')];
     if (!inputs.length) return;
-    if (inputs.some((i) => i.checked)) { cont.mantidos++; return; }
     const grupos = [...new Set(inputs.filter((i) => i.type === 'radio').map((r) => r.name))];
+    const caixas = inputs.filter((i) => i.type === 'checkbox');
+    if (grupos.length < 2 && inputs.some(respondido)) { cont.mantidos++; return; }
+    let manteve = false;
     for (const nome of grupos) {
       const radios = inputs.filter((r) => r.name === nome);
+      if (radios.some(respondido)) { manteve = true; continue; }
       // A pergunta fica na linha do radio ("Varizes Sim Não"), no título do bloco
       // ("Refeições regulares?") ou na seção (bloco sem título, ex.: "Parecer").
       const linha = norm(radios[0].closest('tr').innerText);
@@ -439,13 +501,15 @@
         .find((k) => [linha, titulo, secao].some((x) => x.startsWith(norm(k))));
       const alvo = chave
         ? radios.find((r) => rotuloOpcao(r) === norm(respostas[chave]))
-        : normal && radioNormal(radios, normal.radio);
+        : normal && opcaoNormal(radios, normal.radio);
       if (alvo) { alvo.click(); cont.marcados++; }
     }
-    if (!normal) return;
-    for (const c of inputs.filter((i) => i.type === 'checkbox' && normal.checkbox.test(rotuloOpcao(i)))) {
-      c.click(); cont.marcados++;
-    }
+    if (manteve) cont.mantidos++;
+    if (!normal || !caixas.length || caixas.some(respondido)) return;
+    const normais = caixas.filter((c) => normal.checkbox.test(rotuloOpcao(c)));
+    // Par "<descrição normal> | Alterado" em caixas de seleção (ex.: CAMARADA, Exame Físico).
+    if (!normais.length && opcaoNormal(caixas, normal.checkbox)) normais.push(opcaoNormal(caixas, normal.checkbox));
+    for (const c of normais) { c.click(); cont.marcados++; }
   }
 
   /** Campo de texto do bloco preenchido com `texto`, só se estiver vazio. */
@@ -477,7 +541,7 @@
         if (texto) { preencherTexto(b, cont, textos[texto]); continue; }
         if (comeca(b.titulo, primeiraOpcao)) {
           const opcoes = [...b.t.querySelectorAll('input[type=radio],input[type=checkbox]')];
-          if (opcoes.some((c) => c.checked)) cont.mantidos++;
+          if (opcoes.some(respondido)) cont.mantidos++;
           else if (opcoes.length) { opcoes[0].click(); cont.marcados++; }
           continue;
         }
@@ -561,6 +625,7 @@
   window.__socflow = {
     page,
     iniciar,
+    mostrarAviso,
     f8: f8[page],
     f7: page === 'ficha' ? editarFicha : null, // F7: editar ficha clínica (+ preencher normais)
     salvar: clicar('save', 'salvar'),                             // Ctrl+Enter: gravar (qualquer tela)
