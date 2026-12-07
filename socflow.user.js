@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.3
+// @version      0.3.4
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -26,6 +26,23 @@
   // ===================== CONFIG (edite aqui) =====================
   // Formulário SOCNET usado por várias empresas (Exame Físico Tórax, Abdômen, Exame Físico Especial).
   const FICHA_EXAME_FISICO_ABDOMEN = { secoes: ['Exame Físico', 'Abdômen'] };
+  // Formulário SOCNET com histórico (HO/HMA/CHV/HMP), Estado Geral, textos do exame físico e Parecer
+  // (Santa Cruz, Atlântica). Exames complementares e Lasègue/Romberg ficam em branco.
+  const FICHA_HISTORICO_EXAME_FISICO = {
+    secoes: ['HO', 'HMA', 'CHV', 'HMP'], // histórico: Nega no que estiver vazio
+    respostas: {
+      'Estado Geral': ['BEG (Bom Estado Geral)', 'Corado', 'Hidratado', 'Eupneico'],
+      'Parecer': 'Apto para a função',
+    },
+    textos: {
+      'Prec': 'RCR EM 2T COM BCNF S/S',
+      'CPP': 'MV + EM AHT SEM RA',
+      'Abd': 'FLÁCIDO E INDOLOR',
+      'Coluna': 'SEM DESVIOS',
+      'MMSS': 'NDN',
+      'MMII': 'NDN',
+    },
+  };
   const CONFIG = {
     pesquisa: {
       socnetMarcado: false,   // checkbox SOCNET marcado por padrão?
@@ -92,21 +109,8 @@
         '156677': FICHA_EXAME_FISICO_ABDOMEN, // BMC MAQUINAS EQUIPAMENTOS PESADOS
         '2237361': FICHA_EXAME_FISICO_ABDOMEN, // SODEXO DO BRASIL COMERCIAL
         '1102617': FICHA_EXAME_FISICO_ABDOMEN, // SHOULDER INDUSTRIA E COMERCIO DE CONFECCOES
-        '239236': { // DISTRIBUIDORA DE MEDICAMENTOS SANTA CRUZ (16228)
-          secoes: ['HO', 'HMA', 'CHV', 'HMP'], // histórico: Nega no que estiver vazio
-          respostas: {
-            'Estado Geral': ['BEG (Bom Estado Geral)', 'Corado', 'Hidratado', 'Eupneico'],
-            'Parecer': 'Apto para a função',
-          },
-          textos: {
-            'Prec': 'RCR EM 2T COM BCNF S/S',
-            'CPP': 'MV + EM AHT SEM RA',
-            'Abd': 'FLÁCIDO E INDOLOR',
-            'Coluna': 'SEM DESVIOS',
-            'MMSS': 'NDN',
-            'MMII': 'NDN',
-          },
-        },
+        '239236': FICHA_HISTORICO_EXAME_FISICO, // DISTRIBUIDORA DE MEDICAMENTOS SANTA CRUZ (16228)
+        '66492': FICHA_HISTORICO_EXAME_FISICO, // 15334 ATLÂNTICA
         '224390': FICHA_EXAME_FISICO_ABDOMEN, // LOCALIZA RENT A CAR
         '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
           secoes: ['PREENCHIMENTO MÉDICO'],
