@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.2
+// @version      0.3.3
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -24,6 +24,8 @@
   const INSTALAR = REPO + '/raw/refs/heads/main/socflow.user.js';
 
   // ===================== CONFIG (edite aqui) =====================
+  // Formulário SOCNET usado por várias empresas (Exame Físico Tórax, Abdômen, Exame Físico Especial).
+  const FICHA_EXAME_FISICO_ABDOMEN = { secoes: ['Exame Físico', 'Abdômen'] };
   const CONFIG = {
     pesquisa: {
       socnetMarcado: false,   // checkbox SOCNET marcado por padrão?
@@ -49,7 +51,8 @@
       //   secoes:        seções preenchidas com a opção normal (Normal, Nega, Não,
       //                  Sem alterações, ou a opção que não é "Alterado")
       //   ignorar:       blocos (título contém) dentro dessas seções que ficam sem mexer
-      //   respostas:     pergunta/bloco/seção -> opção marcada (em qualquer seção)
+      //   respostas:     pergunta/bloco/seção -> opção marcada (em qualquer seção); bloco com
+      //                  várias perguntas: lista com a opção de cada uma (texto completo)
       //   primeiraOpcao: blocos em que se marca a 1ª opção
       //   textos:        bloco -> texto do campo (só se o campo estiver vazio)
       socnet: {
@@ -85,12 +88,26 @@
             'MMII': 'VARIZES EM MMII',
           },
         },
-        '2001713': { // CAMARADA ADM - GRUPO CAMARADA (Tórax, Abdômen, Exame Físico Especial)
-          secoes: ['Exame Físico', 'Abdômen'],
+        '2001713': FICHA_EXAME_FISICO_ABDOMEN, // CAMARADA ADM - GRUPO CAMARADA
+        '156677': FICHA_EXAME_FISICO_ABDOMEN, // BMC MAQUINAS EQUIPAMENTOS PESADOS
+        '2237361': FICHA_EXAME_FISICO_ABDOMEN, // SODEXO DO BRASIL COMERCIAL
+        '1102617': FICHA_EXAME_FISICO_ABDOMEN, // SHOULDER INDUSTRIA E COMERCIO DE CONFECCOES
+        '239236': { // DISTRIBUIDORA DE MEDICAMENTOS SANTA CRUZ (16228)
+          secoes: ['HO', 'HMA', 'CHV', 'HMP'], // histórico: Nega no que estiver vazio
+          respostas: {
+            'Estado Geral': ['BEG (Bom Estado Geral)', 'Corado', 'Hidratado', 'Eupneico'],
+            'Parecer': 'Apto para a função',
+          },
+          textos: {
+            'Prec': 'RCR EM 2T COM BCNF S/S',
+            'CPP': 'MV + EM AHT SEM RA',
+            'Abd': 'FLÁCIDO E INDOLOR',
+            'Coluna': 'SEM DESVIOS',
+            'MMSS': 'NDN',
+            'MMII': 'NDN',
+          },
         },
-        '156677': { // BMC MAQUINAS EQUIPAMENTOS PESADOS (mesmo formulário da CAMARADA)
-          secoes: ['Exame Físico', 'Abdômen'],
-        },
+        '224390': FICHA_EXAME_FISICO_ABDOMEN, // LOCALIZA RENT A CAR
         '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
           secoes: ['PREENCHIMENTO MÉDICO'],
           respostas: { 'Conclusão': 'Apto' },
@@ -211,7 +228,6 @@
     .find((a) => a.getAttribute('href').includes(`doAcao('${x}')`) && visible(a));
 
   // ---------- 088 Pesquisa Avançada ----------
-  const PESQ_SOCNET = 'socflow.pesquisa.socnetAuto';
 
   function initPesquisa() {
     const $id = (id) => document.getElementById(id);
@@ -227,28 +243,34 @@
       const opt = [...sel.options].find((o) => norm(o.text) === norm(CONFIG.pesquisa.padrao));
       if (opt) sel.value = opt.value;
     }
-    // Busca sem SOCNET sem resultado: marca SOCNET e busca de novo (uma vez; com SOCNET
-    // marcado a condição não se repete). Na próxima busca o SOCNET volta ao padrão.
-    const socnet = $id('acessoSocnet');
-    const nenhum = [...document.querySelectorAll('#fieldset-resultado-funcionario td')]
-      .some((td) => norm(td.innerText) === 'NENHUM RESULTADO');
-    if (nome.value.trim() && !socnet.checked && nenhum) {
-      socnet.checked = true;
-      passo.marcar(PESQ_SOCNET, true);
-      toast('não encontrado — buscando com SOCNET');
-      acao('browse').click();
-      return;
-    }
-    if (passo.consumir(PESQ_SOCNET)) socnet.dataset.socflowAuto = '1';
-    socnet.addEventListener('change', () => delete socnet.dataset.socflowAuto);
-    // ENTER no campo nome/CPF dispara a busca (lupa "Localizar" = doAcao('browse')).
-    // Captura no document para rodar antes do keydown próprio (jQuery) do campo.
     if (initPesquisa.feito) { nome.focus(); return; }
     initPesquisa.feito = true;
+    // Busca sem SOCNET sem resultado: marca SOCNET e busca de novo (uma vez; com SOCNET
+    // marcado a condição não se repete). Na próxima busca o SOCNET volta ao padrão.
+    // A busca de funcionário é AJAX (pesquisaAvancada.ajaxBuscaFuncionario): a página não
+    // recarrega, então observa a tabela de resultados.
+    const socnet = $id('acessoSocnet');
+    const resultado = $id('fieldset-resultado-funcionario');
+    let socnetAuto = false; // SOCNET marcado pelo SOCFlow (desfeito na próxima busca)
+    socnet.addEventListener('change', () => { socnetAuto = false; });
+    if (resultado) {
+      new MutationObserver(() => {
+        if (!ativo() || socnet.checked || !nome.value.trim()) return;
+        const nenhum = [...resultado.querySelectorAll('td')].some((td) => norm(td.innerText) === 'NENHUM RESULTADO');
+        if (!nenhum) return;
+        socnet.checked = true;
+        socnetAuto = true;
+        toast('não encontrado — buscando com SOCNET');
+        // Fora do callback da busca anterior, que ainda pode estar finalizando (blockRequest).
+        setTimeout(() => acao('browse').click(), 300);
+      }).observe(resultado, { childList: true, subtree: true });
+    }
+    // ENTER no campo nome/CPF dispara a busca (lupa "Localizar" = doAcao('browse')).
+    // Captura no document para rodar antes do keydown próprio (jQuery) do campo.
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.target !== nome || !nome.value.trim() || !ativo()) return;
       e.preventDefault(); e.stopPropagation();
-      if (socnet.dataset.socflowAuto) { socnet.checked = CONFIG.pesquisa.socnetMarcado; delete socnet.dataset.socflowAuto; }
+      if (socnetAuto) { socnet.checked = CONFIG.pesquisa.socnetMarcado; socnetAuto = false; }
       acao('browse').click();
     }, true);
     nome.focus();
@@ -466,7 +488,8 @@
 
   // Opção "normal" na ficha padrão e nas fichas SOCNET (que usam textos como "Sem alterações").
   const NORMAL_PADRAO = { radio: /^(NORMAL|NEGATIVO)/, checkbox: /^(NORMAL|NEGA)/ };
-  const NORMAL_SOCNET = { radio: /^(NORMAL|NEGA|NÃO$|SEM ALTERA)/, checkbox: /^(NORMAL|NEGA|NÃO$|SEM ALTERA)/ };
+  // "Grau 5 - Normal" = força muscular (Membros, formulário da CAMARADA/BMC/Sodexo/Shoulder).
+  const NORMAL_SOCNET = { radio: /^(NORMAL|NEGA|NÃO$|SEM ALTERA|GRAU 5)/, checkbox: /^(NORMAL|NEGA|NÃO$|SEM ALTERA|GRAU 5)/ };
 
   /** Opção normal de um grupo; num par "<descrição normal> | Alterado", a descrição. */
   function opcaoNormal(opcoes, re) {
@@ -503,7 +526,7 @@
       const chave = Object.keys(respostas)
         .find((k) => [linha, titulo, secao].some((x) => x.startsWith(norm(k))));
       const alvo = chave
-        ? radios.find((r) => rotuloOpcao(r) === norm(respostas[chave]))
+        ? radios.find((r) => [].concat(respostas[chave]).some((v) => rotuloOpcao(r) === norm(v)))
         : normal && opcaoNormal(radios, normal.radio);
       if (alvo) { alvo.click(); cont.marcados++; }
     }
