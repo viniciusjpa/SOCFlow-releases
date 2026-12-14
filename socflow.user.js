@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.4
+// @version      0.3.5
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -519,7 +519,9 @@
     if (!inputs.length) return;
     const grupos = [...new Set(inputs.filter((i) => i.type === 'radio').map((r) => r.name))];
     const caixas = inputs.filter((i) => i.type === 'checkbox');
-    if (grupos.length < 2 && inputs.some(respondido)) { cont.mantidos++; return; }
+    // Caixas e cada grupo de radios são perguntas separadas (ex.: Membros Superiores/Inferiores:
+    // caixas "Sem alterações/Dor/Edema…" + radios "Força Muscular"); uma respondida não trava as outras.
+    if (grupos.length + (caixas.length ? 1 : 0) < 2 && inputs.some(respondido)) { cont.mantidos++; return; }
     let manteve = false;
     for (const nome of grupos) {
       const radios = inputs.filter((r) => r.name === nome);
@@ -534,6 +536,7 @@
         : normal && opcaoNormal(radios, normal.radio);
       if (alvo) { alvo.click(); cont.marcados++; }
     }
+    if (caixas.some(respondido)) manteve = true;
     if (manteve) cont.mantidos++;
     if (!normal || !caixas.length || caixas.some(respondido)) return;
     const normais = caixas.filter((c) => normal.checkbox.test(rotuloOpcao(c)));
@@ -718,8 +721,19 @@
         opacity:.35;transition:opacity .15s;padding:0}
       #socflow-ajuda-btn.ligado{border-color:#2e7d32;background:#2e7d32;color:#fff;opacity:.6}
       #socflow-ajuda-btn:hover,#socflow-ajuda-btn:focus-visible,#socflow-ajuda-btn[aria-expanded=true]{opacity:1}
-      #socflow-ajuda .socflow-chave{display:block;margin:0 0 8px;font-weight:bold;cursor:pointer}
-      #socflow-ajuda .socflow-chave input{margin:0 4px 0 0;vertical-align:middle}
+      #socflow-ajuda .socflow-chave{position:relative;display:inline-flex;align-items:center;gap:8px;margin:0 0 10px;padding:6px 10px;
+        border:1px solid #ccc;border-radius:16px;background:#f5f5f5;cursor:pointer;user-select:none;font-weight:bold}
+      #socflow-ajuda .socflow-chave:hover{border-color:#999}
+      #socflow-ajuda .socflow-chave input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+      #socflow-ajuda .socflow-trilho{position:relative;flex:none;width:36px;height:20px;border-radius:10px;background:#bdbdbd;transition:background .15s}
+      #socflow-ajuda .socflow-trilho::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;
+        background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35);transition:left .15s}
+      #socflow-ajuda .socflow-chave input:checked+.socflow-trilho{background:#2e7d32}
+      #socflow-ajuda .socflow-chave input:checked+.socflow-trilho::after{left:18px}
+      #socflow-ajuda .socflow-chave input:focus-visible+.socflow-trilho{outline:2px solid #1565c0;outline-offset:2px}
+      #socflow-ajuda .socflow-chave.ligado{border-color:#2e7d32;background:#e8f5e9}
+      #socflow-ajuda .socflow-chave.ligado .socflow-estado{color:#2e7d32}
+      #socflow-ajuda .socflow-estado{color:#757575}
       #socflow-ajuda{position:fixed;left:10px;bottom:42px;z-index:2147483646;max-width:440px;padding:12px 14px;border-radius:8px;
         background:#fff;color:#222;font:12px/1.45 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);border:1px solid #ddd}
       #socflow-ajuda[hidden]{display:none}
@@ -744,7 +758,12 @@
     chave.className = 'socflow-chave';
     const caixa = document.createElement('input');
     caixa.type = 'checkbox';
-    chave.append(caixa, ' SOCFlow ligado');
+    caixa.setAttribute('role', 'switch');
+    const trilho = document.createElement('span');
+    trilho.className = 'socflow-trilho';
+    const estado = document.createElement('span');
+    estado.className = 'socflow-estado';
+    chave.append(caixa, trilho, estado);
     const tabela = document.createElement('table');
     for (const [tecla, texto] of AJUDA) {
       const tr = tabela.insertRow();
@@ -764,6 +783,8 @@
     const mostrarEstado = () => {
       const on = ativo();
       caixa.checked = on;
+      chave.classList.toggle('ligado', on);
+      estado.textContent = on ? 'SOCFlow ligado' : 'SOCFlow desligado — clique para ligar';
       btn.classList.toggle('ligado', on);
       btn.title = `SOCFlow v${VERSAO} ${on ? 'ligado' : 'desligado'} — ajuda e liga/desliga`;
       btn.setAttribute('aria-label', btn.title);
