@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.5
+// @version      0.3.6
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -112,6 +112,7 @@
         '239236': FICHA_HISTORICO_EXAME_FISICO, // DISTRIBUIDORA DE MEDICAMENTOS SANTA CRUZ (16228)
         '66492': FICHA_HISTORICO_EXAME_FISICO, // 15334 ATLÂNTICA
         '224390': FICHA_EXAME_FISICO_ABDOMEN, // LOCALIZA RENT A CAR
+        '3184': FICHA_EXAME_FISICO_ABDOMEN, // SUSE SOFTWARE SOLUTIONS BRASIL (SUSE SP)
         '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
           secoes: ['PREENCHIMENTO MÉDICO'],
           respostas: { 'Conclusão': 'Apto' },
