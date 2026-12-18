@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.6
+// @version      0.3.7
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -69,7 +69,8 @@
       //                  Sem alterações, ou a opção que não é "Alterado")
       //   ignorar:       blocos (título contém) dentro dessas seções que ficam sem mexer
       //   respostas:     pergunta/bloco/seção -> opção marcada (em qualquer seção); bloco com
-      //                  várias perguntas: lista com a opção de cada uma (texto completo)
+      //                  várias perguntas: lista com a opção de cada uma (texto completo);
+      //                  null = pergunta fica em branco (não recebe a opção normal)
       //   primeiraOpcao: blocos em que se marca a 1ª opção
       //   textos:        bloco -> texto do campo (só se o campo estiver vazio)
       socnet: {
@@ -117,6 +118,16 @@
           secoes: ['PREENCHIMENTO MÉDICO'],
           respostas: { 'Conclusão': 'Apto' },
         },
+        '2218122': { // BRASANITAS HOSPITALAR HIGIENIZACAO E CONSERVACAO (João Moura)
+          // Exame Físico, Antecedentes psiquiátricos individuais, Exame psíquico e Conclusão.
+          secoes: ['PREENCHIMENTO MÉDICO'],
+          respostas: {
+            'Conclusão': 'Apto',
+            'Inspeção Dentária': null, // NR 30 (aquaviários)
+            'Teste Index': null,       // Index-Nariz e Index-Nariz-Index
+            'Prova Calcanhar': null,   // Calcanhar-Joelho
+          },
+        },
       },
       // Padrão (não SOCNET): anamnese abaixo (se vazia) e questionário normal/nega,
       // com estas respostas fixas por pergunta (início do texto da pergunta -> opção):
@@ -137,7 +148,7 @@
       // Demissional: remove frases/linhas que contenham estes termos (mesmo que alteradas):
       anamneseRemoverDemissional: ['Alergi', 'Lentes corretivas', 'Atividade física', 'Tabag', 'Etilis'],
       // Tamanho (px) do campo de anamnese ao editar a ficha.
-      anamneseLargura: 500,
+      anamneseLargura: 800,
       anamneseAltura: 150,
     },
     timeoutMs: 60000,        // espera máxima por elementos (PDF/SOCGED pode demorar)
