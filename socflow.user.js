@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.7
+// @version      0.3.8
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -114,6 +114,20 @@
         '66492': FICHA_HISTORICO_EXAME_FISICO, // 15334 ATLÂNTICA
         '224390': FICHA_EXAME_FISICO_ABDOMEN, // LOCALIZA RENT A CAR
         '3184': FICHA_EXAME_FISICO_ABDOMEN, // SUSE SOFTWARE SOLUTIONS BRASIL (SUSE SP)
+        '773519': FICHA_EXAME_FISICO_ABDOMEN, // ELEVADORES ATLAS SCHINDLER
+        '2499': { // ORACLE DO BRASIL SISTEMAS
+          ...FICHA_EXAME_FISICO_ABDOMEN,
+          // Exame Físico Geral. A chave inclui a 1ª opção para não casar com o bloco "Estado emocional:"
+          // da Escala de Estresse Percebido, que é resposta do funcionário.
+          respostas: { 'Estado emocional: Tenso': 'Calmo' },
+        },
+        '1677273': { // ADECCO RECURSOS HUMANOS - EXTERNOS
+          respostas: {
+            // Biotipo N, Estado Geral BEG, Mucosas, Hidratação; demais NL/Normal; Romberg Negativo.
+            'Exame Físico Geral': ['N', 'BEG', 'Corada', 'Hidratado', 'NL', 'Normal', 'Negativo'],
+            'Exame Físico Especifico': 'Ausente',
+          },
+        },
         '2217396': { // BRASANITAS EMPR BRASIL SANEAM (Carapicuíba)
           secoes: ['PREENCHIMENTO MÉDICO'],
           respostas: { 'Conclusão': 'Apto' },
@@ -189,6 +203,26 @@
     else mostrarAviso(msg, isError);
   }
 
+  /**
+   * Raiz da interface do SOCFlow na janela (avisos, botão "?" e painel), num shadow root:
+   * - o SOC gera os PDFs enviando ao servidor o HTML da página (htmlPostParaPdf usa
+   *   document.documentElement.outerHTML), que não inclui o conteúdo de um shadow root;
+   *   elementos soltos no body saíam em todas as páginas do PDF;
+   * - o CSS do SOC não entra nele (o Materialize desenhava uma caixa sobre a chave liga/desliga).
+   */
+  function raizUI() {
+    let host = document.querySelector('socflow-ui');
+    if (!host) {
+      host = document.createElement('socflow-ui');
+      const css = document.createElement('style');
+      // Sem herdar a tipografia do SOC; fora da impressão (Ctrl+P).
+      css.textContent = ':host{all:initial}@media print{:host{display:none!important}}';
+      host.attachShadow({ mode: 'open' }).append(css);
+      document.body.append(host);
+    }
+    return host.shadowRoot;
+  }
+
   function mostrarAviso(msg, isError) {
     const el = document.createElement('div');
     el.textContent = 'SOCFlow: ' + msg;
@@ -196,7 +230,7 @@
     el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:6px;cursor:pointer;' +
       'font:13px sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + (isError ? '#c62828' : '#2e7d32');
     el.addEventListener('click', () => el.remove());
-    document.body.appendChild(el);
+    raizUI().append(el);
     setTimeout(() => el.remove(), isError ? 10000 : 3000);
   }
 
@@ -334,18 +368,19 @@
     log('assistente de assinatura —', passos.join(' | '), '|', botoes.join(' | '), '| arquivoGed:', window.arquivoGed);
   }
 
+  const assistenteAberto = () => botaoWizard('capturar') || botaoWizard('avancar') || botaoWizard('gerar');
+
   /**
    * Abre o assistente de assinatura (botão "Capturar biometria, criar pdf e assinar digitalmente",
    * #processoCompletoAssinar — o mesmo na Impressão ASO e nos Prontuários). Atenção: o link
    * vizinho capturaBiometriaDesktop() (5px) abre a "Captura Biométrica" antiga, não o assistente.
    */
   async function abrirAssinatura() {
-    const aberto = () => botaoWizard('capturar') || botaoWizard('avancar') || botaoWizard('gerar');
-    if (aberto()) return aberto(); // já aberto pelo usuário
+    if (assistenteAberto()) return; // já aberto pelo usuário
     const b = await waitFor(() => visivelPorId('processoCompletoAssinar'),
       'botão "Capturar biometria, criar pdf e assinar"');
     b.click();
-    return waitFor(aberto, 'assistente de assinatura');
+    await waitFor(assistenteAberto, 'assistente de assinatura');
   }
 
   /** Elemento visível com o id (a página repete ids: ex. dois #botaoInstalacaoBRy, um oculto). */
@@ -377,7 +412,14 @@
   }
 
   // ---------- Impressão ASO (cad017.do em aba própria) ----------
+  let asoImpresso = false;
   async function fluxoImpressaoAso() {
+    // Imprime antes de assinar, para a impressora trabalhar durante a assinatura. window.print() só
+    // retorna quando a janela de impressão fecha. Repetir o F8 (após um erro) não imprime de novo.
+    if (!asoImpresso && !assistenteAberto()) {
+      asoImpresso = true;
+      window.print();
+    }
     await abrirAssinatura();
     // Biometria já foi coletada na triagem (ou a empresa não usa): avança para "Gerar PDF".
     const prox = await waitFor(() => botaoWizard('avancar') || botaoWizard('gerar'), '"Avançar"');
@@ -643,11 +685,20 @@
     }
   }
 
+  /** Cursor no fim da anamnese (se a ficha tiver o campo), pronto para digitar. */
+  function focarAnamnese() {
+    const t = [...document.querySelectorAll('textarea[name=anamnese]')].find(visible);
+    if (!t) return;
+    t.focus();
+    t.setSelectionRange(t.value.length, t.value.length);
+    t.scrollTop = t.scrollHeight;
+  }
+
   function retomarFicha() {
     const pendente = passo.consumir(FICHA_STEP);
     if (!acao('save')) return;
     ajustarAnamnese();
-    if (pendente) run('Ficha', preencherFicha);
+    if (pendente) run('Ficha', () => { preencherFicha(); focarAnamnese(); });
   }
 
   // ---------- automações F8 ----------
@@ -713,14 +764,21 @@
     despachar(tipo, { f8: 'F8', f7: 'F7', salvar: 'Ctrl+Enter' }[tipo]);
   }, true);
 
+  // Clique fora do painel de ajuda o fecha. As telas do SOC ficam em iframes, cujos cliques não
+  // chegam à janela do topo: a instância de cada frame avisa a de lá, que tem o painel.
+  window.addEventListener('pointerdown', (e) => {
+    const topo = window.top.__socflow;
+    if (topo && topo.aoClicar) topo.aoClicar(e);
+  }, true);
+
   // ---------- botão de ajuda (só na janela principal de cada aba) ----------
   function criarAjuda() {
     const AJUDA = [
       ['F8', 'Automação da tela atual:'],
       ['', '• ASO Rápido (264): Alterar → parecer APTO → data de hoje → Gravar. F8 de novo: imprimir.'],
-      ['', '• Impressão ASO: Avançar → Gerar PDF no SOCGED → Assinar → certificado → Iniciar Assinatura.'],
+      ['', '• Impressão ASO: imprimir a tela → Avançar → Gerar PDF no SOCGED → Assinar → certificado → Iniciar Assinatura.'],
       ['', '• Assinar prontuários: Ficha Clínica → Capturar digital (você captura) → PDF → assinatura.'],
-      ['F7', 'Ficha Clínica: Alterar e preencher os campos normais vazios (não altera o que já está respondido).'],
+      ['F7', 'Ficha Clínica: Alterar, preencher os campos normais vazios (não altera o que já está respondido) e deixar o cursor na anamnese.'],
       ['Ctrl+Enter', 'Gravar (qualquer tela com o botão Gravar).'],
       ['Enter', 'Pesquisa Avançada (088): buscar o nome/CPF digitado. Sem resultado, busca de novo com SOCNET.'],
       ['', 'A senha do certificado digital é sempre digitada por você.'],
@@ -728,53 +786,47 @@
     ];
     const css = document.createElement('style');
     css.textContent = `
-      #socflow-ajuda-btn{position:fixed;left:10px;bottom:10px;z-index:2147483646;width:24px;height:24px;border-radius:50%;
+      #btn{position:fixed;left:10px;bottom:10px;z-index:2147483646;width:24px;height:24px;border-radius:50%;
         border:1px solid #9e9e9e;background:#fff;color:#555;font:bold 13px/22px sans-serif;text-align:center;cursor:pointer;
         opacity:.35;transition:opacity .15s;padding:0}
-      #socflow-ajuda-btn.ligado{border-color:#2e7d32;background:#2e7d32;color:#fff;opacity:.6}
-      #socflow-ajuda-btn:hover,#socflow-ajuda-btn:focus-visible,#socflow-ajuda-btn[aria-expanded=true]{opacity:1}
-      #socflow-ajuda .socflow-chave{position:relative;display:inline-flex;align-items:center;gap:8px;margin:0 0 10px;padding:6px 10px;
-        border:1px solid #ccc;border-radius:16px;background:#f5f5f5;cursor:pointer;user-select:none;font-weight:bold}
-      #socflow-ajuda .socflow-chave:hover{border-color:#999}
-      #socflow-ajuda .socflow-chave input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-      #socflow-ajuda .socflow-trilho{position:relative;flex:none;width:36px;height:20px;border-radius:10px;background:#bdbdbd;transition:background .15s}
-      #socflow-ajuda .socflow-trilho::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;
+      #btn.ligado{border-color:#2e7d32;background:#2e7d32;color:#fff;opacity:.6}
+      #btn:hover,#btn:focus-visible,#btn[aria-expanded=true]{opacity:1}
+      #painel{position:fixed;left:10px;bottom:42px;z-index:2147483646;max-width:440px;padding:12px 14px;border-radius:8px;
+        background:#fff;color:#222;font:12px/1.45 sans-serif;text-align:left;box-shadow:0 4px 16px rgba(0,0,0,.25);border:1px solid #ddd}
+      #painel[hidden]{display:none}
+      h2{margin:0 0 8px;font-size:13px}
+      .chave{position:relative;display:inline-flex;align-items:center;gap:8px;margin:0 0 10px;padding:6px 10px;
+        border:1px solid #ccc;border-radius:16px;background:#f5f5f5;color:#757575;cursor:pointer;user-select:none;font-weight:bold}
+      .chave:hover{border-color:#999}
+      .chave input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+      .trilho{position:relative;flex:none;width:36px;height:20px;border-radius:10px;background:#bdbdbd;transition:background .15s}
+      .trilho::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;
         background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35);transition:left .15s}
-      #socflow-ajuda .socflow-chave input:checked+.socflow-trilho{background:#2e7d32}
-      #socflow-ajuda .socflow-chave input:checked+.socflow-trilho::after{left:18px}
-      #socflow-ajuda .socflow-chave input:focus-visible+.socflow-trilho{outline:2px solid #1565c0;outline-offset:2px}
-      #socflow-ajuda .socflow-chave.ligado{border-color:#2e7d32;background:#e8f5e9}
-      #socflow-ajuda .socflow-chave.ligado .socflow-estado{color:#2e7d32}
-      #socflow-ajuda .socflow-estado{color:#757575}
-      #socflow-ajuda{position:fixed;left:10px;bottom:42px;z-index:2147483646;max-width:440px;padding:12px 14px;border-radius:8px;
-        background:#fff;color:#222;font:12px/1.45 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);border:1px solid #ddd}
-      #socflow-ajuda[hidden]{display:none}
-      #socflow-ajuda *{font-family:sans-serif;color:#222;background:none;text-transform:none;letter-spacing:normal}
-      #socflow-ajuda h2{margin:0 0 8px;font-size:13px;font-weight:bold}
-      #socflow-ajuda table{border-collapse:collapse;width:auto}
-      #socflow-ajuda td{padding:2px 6px 2px 0;vertical-align:top;font-size:12px;line-height:1.45;border:0;text-align:left}
-      #socflow-ajuda kbd{font:11px monospace;background:#f1f1f1;border:1px solid #ccc;border-radius:3px;padding:0 4px;white-space:nowrap}
-      #socflow-ajuda footer{margin-top:8px;padding-top:6px;border-top:1px solid #eee;font-size:11px}
-      #socflow-ajuda footer,#socflow-ajuda footer *{color:#666}
-      #socflow-ajuda a{color:#1565c0;text-decoration:underline}`;
-    document.head.appendChild(css);
+      input:checked+.trilho{background:#2e7d32}
+      input:checked+.trilho::after{left:18px}
+      input:focus-visible+.trilho{outline:2px solid #1565c0;outline-offset:2px}
+      .chave.ligado{border-color:#2e7d32;background:#e8f5e9;color:#2e7d32}
+      table{border-collapse:collapse}
+      td{padding:2px 6px 2px 0;vertical-align:top;font-size:12px;line-height:1.45}
+      kbd{font:11px monospace;background:#f1f1f1;border:1px solid #ccc;border-radius:3px;padding:0 4px;white-space:nowrap}
+      footer{margin-top:8px;padding-top:6px;border-top:1px solid #eee;font-size:11px;color:#666}
+      a{color:#1565c0}`;
 
     const painel = document.createElement('div');
-    painel.id = 'socflow-ajuda';
+    painel.id = 'painel';
     painel.hidden = true;
     painel.setAttribute('role', 'dialog');
     painel.setAttribute('aria-label', 'Ajuda do SOCFlow');
     const h = document.createElement('h2');
     h.textContent = `SOCFlow v${VERSAO} — atalhos`;
     const chave = document.createElement('label');
-    chave.className = 'socflow-chave';
+    chave.className = 'chave';
     const caixa = document.createElement('input');
     caixa.type = 'checkbox';
     caixa.setAttribute('role', 'switch');
     const trilho = document.createElement('span');
-    trilho.className = 'socflow-trilho';
+    trilho.className = 'trilho';
     const estado = document.createElement('span');
-    estado.className = 'socflow-estado';
     chave.append(caixa, trilho, estado);
     const tabela = document.createElement('table');
     for (const [tecla, texto] of AJUDA) {
@@ -789,7 +841,7 @@
     painel.append(h, chave, tabela, rodape);
 
     const btn = document.createElement('button');
-    btn.id = 'socflow-ajuda-btn';
+    btn.id = 'btn';
     btn.type = 'button';
     btn.textContent = '?';
     const mostrarEstado = () => {
@@ -817,9 +869,12 @@
       btn.setAttribute('aria-expanded', String(abrir));
     };
     btn.addEventListener('click', () => alternar(painel.hidden));
-    document.addEventListener('click', (e) => { if (!painel.hidden && !painel.contains(e.target) && e.target !== btn) alternar(false); });
+    // composedPath: fora do shadow root, e.target seria sempre o <socflow-ui>.
+    window.__socflow.aoClicar = (e) => {
+      if (!painel.hidden && !e.composedPath().some((n) => n === painel || n === btn)) alternar(false);
+    };
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !painel.hidden) { alternar(false); btn.focus(); } });
-    document.body.append(painel, btn);
+    raizUI().append(css, painel, btn);
   }
 
   /** Ações ao carregar a página (ou ao ligar o SOCFlow com ela aberta). */
