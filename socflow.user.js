@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.8
+// @version      0.3.9
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -25,7 +25,17 @@
 
   // ===================== CONFIG (edite aqui) =====================
   // Formulário SOCNET usado por várias empresas (Exame Físico Tórax, Abdômen, Exame Físico Especial).
-  const FICHA_EXAME_FISICO_ABDOMEN = { secoes: ['Exame Físico', 'Abdômen'] };
+  const FICHA_EXAME_FISICO_ABDOMEN = {
+    modelo: 'CAMARADA',
+    blocos: {
+      'Exame Físico Tórax': ['Inspeção', 'Palpação', 'Percussão', 'Ausculta Respiratória', 'Ausculta Cardíaca'],
+      'Abdômen': ['Inspeção', 'Palpação superficial e profunda', 'Percussão', 'Ausculta'],
+      'Exame Físico Especial': ['Pele', 'Olhos', 'Audição', 'Voz', 'Neurológico', 'Psíquico',
+        'Membros Superiores', 'Membros Inferiores'],
+    },
+    perguntas: ['Força Muscular'],
+    secoes: ['Exame Físico', 'Abdômen'],
+  };
   // Formulário SOCNET com histórico (HO/HMA/CHV/HMP), Estado Geral, textos do exame físico e Parecer
   // (Santa Cruz, Atlântica). Exames complementares e Lasègue/Romberg ficam em branco.
   const FICHA_HISTORICO_EXAME_FISICO = {
@@ -73,6 +83,14 @@
       //                  null = pergunta fica em branco (não recebe a opção normal)
       //   primeiraOpcao: blocos em que se marca a 1ª opção
       //   textos:        bloco -> texto do campo (só se o campo estiver vazio)
+      // Empresa fora da lista: usa a regra do modelo mais parecido (semelhancaMinima), avisando qual foi.
+      // Só servem de modelo as regras com:
+      //   modelo:        nome mostrado no aviso
+      //   blocos:        seção -> blocos do formulário (início do título; bloco sem título: início da
+      //                  1ª pergunta)
+      //   perguntas:     texto (inteiro) de cada pergunta de radio desses blocos
+      // Na empresa nova só é preenchido o que está nas duas listas; o resto fica em branco e sai no aviso.
+      semelhancaMinima: 0.8, // parte dos blocos do modelo que a ficha precisa ter
       socnet: {
         '488207': { // SBF COMERCIO DE PRODUTOS ESPORTIVOS
           secoes: ['EXAME FÍSICO'],
@@ -117,11 +135,27 @@
         '773519': FICHA_EXAME_FISICO_ABDOMEN, // ELEVADORES ATLAS SCHINDLER
         '2499': { // ORACLE DO BRASIL SISTEMAS
           ...FICHA_EXAME_FISICO_ABDOMEN,
+          modelo: 'Oracle',
+          blocos: {
+            ...FICHA_EXAME_FISICO_ABDOMEN.blocos,
+            'Exame Físico Geral': ['Linguagem', 'Estado emocional: Tenso'],
+          },
+          perguntas: ['Força Muscular', 'Linguagem', 'Memória', 'Comportamento', 'Atenção', 'Estado emocional'],
           // Exame Físico Geral. A chave inclui a 1ª opção para não casar com o bloco "Estado emocional:"
           // da Escala de Estresse Percebido, que é resposta do funcionário.
           respostas: { 'Estado emocional: Tenso': 'Calmo' },
         },
         '1677273': { // ADECCO RECURSOS HUMANOS - EXTERNOS
+          modelo: 'Adecco',
+          blocos: {
+            'Exame Físico Geral': ['Biotipo', 'Abdome'],
+            'Exame Físico Especifico': ['Deformidades', 'Sinal de Filkeinstein'],
+          },
+          perguntas: ['Biotipo', 'Estado Geral', 'Mucosas', 'Hidratação', 'Cabeça e Pescoço', 'Torax', 'Ausculta Pulmonar',
+            'Ausculta Cardiaca', 'Abdome', 'Membros Inferiores', 'Coluna', 'Teste de Romberg', 'Prova Index-Nariz-Index',
+            'Prova Calcanhar-Joelho', 'Deformidades', 'Edemas', 'Cistos Sinovais', 'Limitação à movimentação',
+            'Diminuição da força', 'Dor (Palpação/ Movimentação)', 'Sinal de Phalen', 'Sinal de Filkeinstein',
+            'Sinal de Tinel', 'Teste de Gerber', 'Teste de Jobe'],
           respostas: {
             // Biotipo N, Estado Geral BEG, Mucosas, Hidratação; demais NL/Normal; Romberg Negativo.
             'Exame Físico Geral': ['N', 'BEG', 'Corada', 'Hidratado', 'NL', 'Normal', 'Negativo'],
@@ -191,16 +225,16 @@
   }
 
   /**
-   * Aviso no canto da janela do topo; some sozinho (3 s, erro 10 s) ou com um clique.
+   * Aviso no canto da janela do topo; some sozinho (tempo conforme o tipo) ou com um clique.
    * Mostrado pela instância do SOCFlow da janela do topo: se o timer e o clique fossem
    * funções deste frame, o Chrome deixaria de executá-los quando ele recarregasse
    * (o aviso ficaria na tela até recarregar a página).
    */
-  function toast(msg, isError = false) {
-    (isError ? console.error : console.log)(LOG, msg);
+  function toast(msg, tipo = 'ok') {
+    (tipo === 'erro' ? console.error : console.log)(LOG, msg);
     const topo = window.top.__socflow;
-    if (topo && topo.mostrarAviso && window.top !== window) topo.mostrarAviso(msg, isError);
-    else mostrarAviso(msg, isError);
+    if (topo && topo.mostrarAviso && window.top !== window) topo.mostrarAviso(msg, tipo);
+    else mostrarAviso(msg, tipo);
   }
 
   /**
@@ -223,15 +257,22 @@
     return host.shadowRoot;
   }
 
-  function mostrarAviso(msg, isError) {
+  const AVISOS = {
+    ok: { cor: '#2e7d32', ms: 3000 },
+    atencao: { cor: '#9a5b00', ms: 30000 },
+    erro: { cor: '#c62828', ms: 10000 },
+  };
+
+  function mostrarAviso(msg, tipo) {
+    const { cor, ms } = AVISOS[tipo];
     const el = document.createElement('div');
     el.textContent = 'SOCFlow: ' + msg;
     el.title = 'Clique para fechar';
-    el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:10px 14px;border-radius:6px;cursor:pointer;' +
-      'font:13px sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + (isError ? '#c62828' : '#2e7d32');
+    el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:420px;padding:10px 14px;border-radius:6px;cursor:pointer;' +
+      'font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + cor;
     el.addEventListener('click', () => el.remove());
     raizUI().append(el);
-    setTimeout(() => el.remove(), isError ? 10000 : 3000);
+    setTimeout(() => el.remove(), ms);
   }
 
   // Passo pendente entre recarregamentos do frame (alterar/gravar recarregam a página).
@@ -254,7 +295,7 @@
   };
 
   async function run(name, fn) {
-    try { await fn(); } catch (e) { toast(name + ': ' + e.message, true); }
+    try { await fn(); } catch (e) { toast(name + ': ' + e.message, 'erro'); }
   }
 
   // ---------- detecção de página (por frame) ----------
@@ -586,7 +627,7 @@
       const chave = Object.keys(respostas)
         .find((k) => [linha, titulo, secao].some((x) => x.startsWith(norm(k))));
       const alvo = chave
-        ? radios.find((r) => [].concat(respostas[chave]).some((v) => rotuloOpcao(r) === norm(v)))
+        ? radios.find((r) => [].concat(respostas[chave] || []).some((v) => rotuloOpcao(r) === norm(v)))
         : normal && opcaoNormal(radios, normal.radio);
       if (alvo) { alvo.click(); cont.marcados++; }
     }
@@ -610,20 +651,84 @@
     cont.marcados++;
   }
 
+  const semAcento = (s) => norm(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  /** Texto da pergunta de um radio/checkbox: o que vem antes da 1ª opção na linha ('' se só há opções). */
+  function textoDaPergunta(input) {
+    const antes = document.createRange();
+    antes.setStart(input.closest('tr'), 0);
+    antes.setEndBefore(input);
+    return norm(antes.toString());
+  }
+
+  /**
+   * Empresa SOCNET sem regra: o modelo (regra com `blocos`) mais parecido com a ficha, ou undefined.
+   * Um bloco só é o mesmo com a mesma seção e o mesmo título ("Inspeção" existe em Tórax e em Abdômen).
+   * Entre os que atingem a semelhança mínima, vale o que reconhece mais blocos (o mais específico).
+   * `emBranco`: perguntas do exame que o modelo não tem, em blocos novos ou dentro dos conhecidos;
+   * `respostas`: as da regra, com null (não preencher) nas perguntas novas dos blocos conhecidos.
+   */
+  function reconhecerModelo(blocos) {
+    const { socnet, semelhancaMinima } = CONFIG.ficha;
+    const comeca = (texto, inicio) => semAcento(texto).startsWith(semAcento(inicio));
+    const candidatos = [...new Set(Object.values(socnet))].filter((r) => r.blocos).map((regra) => {
+      const esperados = Object.entries(regra.blocos).flatMap(([secao, titulos]) => titulos.map((titulo) => ({ secao, titulo })));
+      const achados = esperados
+        .map((e) => blocos.find((b) => comeca(b.secao, e.secao) && comeca(b.rotulo, e.titulo)))
+        .filter(Boolean);
+      return { regra, achados, semelhanca: achados.length / esperados.length };
+    });
+    log('modelos:', candidatos.map((c) => `${c.regra.modelo} ${Math.round(c.semelhanca * 100)}%`).join(', '));
+    const [melhor] = candidatos.filter((c) => c.semelhanca >= semelhancaMinima)
+      .sort((a, b) => b.achados.length - a.achados.length || b.semelhanca - a.semelhanca);
+    if (!melhor) return undefined;
+
+    const { regra, achados } = melhor;
+    const soLetras = (s) => semAcento(s).replace(/[^A-Z0-9]+/g, ' ').trim(); // "Estado emocional:" = "Estado emocional"
+    const conhecidas = new Set(regra.perguntas.map(soLetras));
+    const secoes = [...Object.keys(regra.blocos), ...(regra.secoes || [])];
+    const emBranco = [];
+    const novas = {};
+    for (const b of blocos) {
+      const inputs = [...b.t.querySelectorAll('input[type=radio],input[type=checkbox]')];
+      if (!inputs.length || !b.rotulo) continue;
+      if (achados.includes(b)) {
+        const grupos = new Set();
+        for (const r of inputs.filter((i) => i.type === 'radio' && !grupos.has(i.name) && grupos.add(i.name))) {
+          const texto = textoDaPergunta(r);
+          if (!texto || conhecidas.has(soLetras(texto))) continue; // só opções: a pergunta é o título do bloco
+          novas[norm(r.closest('tr').innerText)] = null;
+          emBranco.push(texto);
+        }
+      } else if (secoes.some((s) => comeca(b.secao, s))) emBranco.push(b.titulo || textoDaPergunta(inputs[0]) || b.rotulo);
+    }
+    return { ...melhor, emBranco, respostas: { ...novas, ...regra.respostas } }; // as novas antes: vale a 1ª chave que casa
+  }
+
   function preencherFicha() {
     const cfg = CONFIG.ficha;
-    const blocos = [...document.querySelectorAll('table[class^=subgrupo]')]
-      .map((t) => ({ t, secao: secaoDoBloco(t), titulo: norm(t.rows[0] && t.rows[0].innerText) }));
+    const blocos = [...document.querySelectorAll('table[class^=subgrupo]')].map((t) => ({
+      t,
+      secao: secaoDoBloco(t),
+      titulo: norm(t.rows[0] && t.rows[0].innerText),
+      rotulo: [...t.rows].map((r) => norm(r.innerText)).find(Boolean) || '', // título ou, sem ele, 1ª pergunta
+    }));
     const cont = { marcados: 0, mantidos: 0 };
 
     if (fichaSocnet()) {
       // SOCNET (formulário da empresa): só o que a regra da empresa pede.
       const empresa = (document.querySelector('input[name=empresaNavegacao]') || {}).value;
-      const regra = cfg.socnet[empresa];
-      if (!regra) { toast(`Ficha SOCNET da empresa ${empresa}: sem regra no CONFIG, nada preenchido`); return; }
-      const { secoes = [], ignorar = [], respostas = {}, primeiraOpcao = [], textos = {} } = regra;
+      const nova = !cfg.socnet[empresa];
+      const modelo = nova && reconhecerModelo(blocos);
+      if (nova && !modelo) {
+        toast(`Empresa ${empresa} não cadastrada e a ficha não se parece com nenhum modelo: precisa de regra nova. Nada foi preenchido.`, 'atencao');
+        return;
+      }
+      const regra = nova ? modelo.regra : cfg.socnet[empresa];
+      const { secoes = [], ignorar = [], primeiraOpcao = [], textos = {} } = regra;
+      const { respostas = {} } = modelo || regra;
       const comeca = (x, lista) => lista.find((k) => x.startsWith(norm(k)));
-      for (const b of blocos) {
+      for (const b of nova ? modelo.achados : blocos) {
         const texto = comeca(b.titulo, Object.keys(textos));
         if (texto) { preencherTexto(b, cont, textos[texto]); continue; }
         if (comeca(b.titulo, primeiraOpcao)) {
@@ -634,6 +739,14 @@
         }
         const normal = comeca(b.secao, secoes) && !ignorar.some((x) => b.titulo.includes(norm(x)));
         preencherBloco(b, cont, respostas, normal ? NORMAL_SOCNET : null);
+      }
+      if (nova) {
+        const emBranco = modelo.emBranco.join('; ');
+        toast(`Empresa ${empresa} não cadastrada: preenchida como ${regra.modelo} (${Math.round(modelo.semelhanca * 100)}% dos blocos). ` +
+          `${cont.marcados} campo(s) preenchido(s), ${cont.mantidos} bloco(s) mantido(s). ` +
+          (emBranco ? `Em branco, fora do modelo: ${emBranco}. ` : '') +
+          `Confira antes de gravar. Se ficou certo, inclua a ${empresa} no modelo ${regra.modelo}.`, 'atencao');
+        return;
       }
     } else {
       // Padrão (não SOCNET): anamnese padrão + todo o questionário normal/nega.
@@ -741,7 +854,7 @@
       const fn = w.__socflow && w.__socflow[tipo];
       if (fn && fn() !== false) return;
     }
-    toast(rotulo + ': nada a fazer nesta página', true);
+    toast(rotulo + ': nada a fazer nesta página', 'erro');
   }
 
   // No window (fase de captura): algumas telas (ex.: modal de biometria) interrompem a
@@ -751,7 +864,7 @@
       // F7/F8 desativados: evita a ação padrão do Chrome (F7 = navegação por cursor).
       if (e.key === 'F7' || e.key === 'F8') {
         e.preventDefault(); e.stopPropagation();
-        toast('desativado — ative no botão ? (canto inferior esquerdo)', true);
+        toast('desativado — ative no botão ? (canto inferior esquerdo)', 'erro');
       }
       return;
     }
@@ -778,7 +891,7 @@
       ['', '• ASO Rápido (264): Alterar → parecer APTO → data de hoje → Gravar. F8 de novo: imprimir.'],
       ['', '• Impressão ASO: imprimir a tela → Avançar → Gerar PDF no SOCGED → Assinar → certificado → Iniciar Assinatura.'],
       ['', '• Assinar prontuários: Ficha Clínica → Capturar digital (você captura) → PDF → assinatura.'],
-      ['F7', 'Ficha Clínica: Alterar, preencher os campos normais vazios (não altera o que já está respondido) e deixar o cursor na anamnese.'],
+      ['F7', 'Ficha Clínica: Alterar, preencher os campos normais vazios (não altera o que já está respondido) e deixar o cursor na anamnese. Empresa SOCNET nova: usa o modelo mais parecido e avisa para conferir.'],
       ['Ctrl+Enter', 'Gravar (qualquer tela com o botão Gravar).'],
       ['Enter', 'Pesquisa Avançada (088): buscar o nome/CPF digitado. Sem resultado, busca de novo com SOCNET.'],
       ['', 'A senha do certificado digital é sempre digitada por você.'],
