@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.9
+// @version      0.3.10
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -53,6 +53,12 @@
       'MMII': 'NDN',
     },
   };
+  // Campos obrigatórios: nome no aviso -> id do campo na ficha. Estes são de SINAIS VITAIS, bloco do
+  // próprio SOC, fora do formulário da empresa ("Qualdril" é a grafia do SOC).
+  const CINTURA_E_QUADRIL = {
+    'Perímetro Cintura': 'perimetroCintura',
+    'Perímetro Quadril': 'perimetroQualdril',
+  };
   const CONFIG = {
     pesquisa: {
       socnetMarcado: false,   // checkbox SOCNET marcado por padrão?
@@ -71,6 +77,13 @@
       certificado: '',
     },
     ficha: {
+      // Medidas que não podem ficar vazias, por código da empresa (visto ao lado do nome na barra do topo).
+      // Vazias, ficam com borda vermelha na edição e saem num aviso ao abrir e ao gravar. Nunca impede de gravar.
+      // Para incluir uma empresa, acrescente uma linha: 'código': CINTURA_E_QUADRIL,
+      obrigatorios: {
+        '1677273': CINTURA_E_QUADRIL, // ADECCO RECURSOS HUMANOS - EXTERNOS
+        '1379598': CINTURA_E_QUADRIL, // RAIA DROGASIL
+      },
       // F7 abre a edição e preenche o que estiver vazio (nunca altera o já respondido).
       // SOCNET: cada empresa tem formulário próprio, então só as empresas listadas aqui
       // (código da empresa, visto ao lado do nome na barra do topo) são preenchidas.
@@ -228,13 +241,12 @@
    * Aviso no canto da janela do topo; some sozinho (tempo conforme o tipo) ou com um clique.
    * Mostrado pela instância do SOCFlow da janela do topo: se o timer e o clique fossem
    * funções deste frame, o Chrome deixaria de executá-los quando ele recarregasse
-   * (o aviso ficaria na tela até recarregar a página).
+   * (o aviso ficaria na tela até recarregar a página). Devolve o elemento do aviso.
    */
   function toast(msg, tipo = 'ok') {
     (tipo === 'erro' ? console.error : console.log)(LOG, msg);
     const topo = window.top.__socflow;
-    if (topo && topo.mostrarAviso && window.top !== window) topo.mostrarAviso(msg, tipo);
-    else mostrarAviso(msg, tipo);
+    return topo && topo.mostrarAviso && window.top !== window ? topo.mostrarAviso(msg, tipo) : mostrarAviso(msg, tipo);
   }
 
   /**
@@ -250,8 +262,11 @@
       host = document.createElement('socflow-ui');
       const css = document.createElement('style');
       // Sem herdar a tipografia do SOC; fora da impressão (Ctrl+P).
-      css.textContent = ':host{all:initial}@media print{:host{display:none!important}}';
-      host.attachShadow({ mode: 'open' }).append(css);
+      css.textContent = ':host{all:initial}@media print{:host{display:none!important}}' +
+        '#avisos{position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:420px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}';
+      const avisos = document.createElement('div'); // empilha os avisos, para um não cobrir o outro
+      avisos.id = 'avisos';
+      host.attachShadow({ mode: 'open' }).append(css, avisos);
       document.body.append(host);
     }
     return host.shadowRoot;
@@ -261,18 +276,27 @@
     ok: { cor: '#2e7d32', ms: 3000 },
     atencao: { cor: '#9a5b00', ms: 30000 },
     erro: { cor: '#c62828', ms: 10000 },
+    alerta: { cor: '#c62828', ms: 30000, css: 'font-size:16px;font-weight:bold;padding:16px 18px;border-left:8px solid #ffeb3b;' },
   };
+  const INTERVALO_AVISOS = 2000; // avisos empilhados somem um a um, com pelo menos este intervalo (ms)
 
   function mostrarAviso(msg, tipo) {
-    const { cor, ms } = AVISOS[tipo];
+    const { cor, ms, css = '' } = AVISOS[tipo];
+    const pilha = raizUI().getElementById('avisos');
+    let fim = Date.now() + ms;
+    for (const f of [...pilha.children].map((a) => a.fim).sort((a, b) => a - b)) {
+      if (Math.abs(fim - f) < INTERVALO_AVISOS) fim = f + INTERVALO_AVISOS;
+    }
     const el = document.createElement('div');
     el.textContent = 'SOCFlow: ' + msg;
     el.title = 'Clique para fechar';
-    el.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:420px;padding:10px 14px;border-radius:6px;cursor:pointer;' +
-      'font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + cor;
+    el.style.cssText = 'padding:10px 14px;border-radius:6px;cursor:pointer;' +
+      'font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + cor + ';' + css;
+    el.fim = fim;
     el.addEventListener('click', () => el.remove());
-    raizUI().append(el);
-    setTimeout(() => el.remove(), ms);
+    pilha.append(el);
+    setTimeout(() => el.remove(), fim - Date.now());
+    return el;
   }
 
   // Passo pendente entre recarregamentos do frame (alterar/gravar recarregam a página).
@@ -562,6 +586,9 @@
   // de seção ("EXAME FÍSICO", "CONDUTA MÉDICA"...). Preenche só o que está vazio.
   const FICHA_STEP = 'socflow.ficha.preencher';
 
+  /** Código da empresa da ficha aberta. */
+  const empresaDaFicha = () => (document.querySelector('input[name=empresaNavegacao]') || {}).value;
+
   /** Título da seção a que o bloco pertence (linha anterior sem subgrupo). */
   function secaoDoBloco(t) {
     let tr = t.closest('tr');
@@ -717,7 +744,7 @@
 
     if (fichaSocnet()) {
       // SOCNET (formulário da empresa): só o que a regra da empresa pede.
-      const empresa = (document.querySelector('input[name=empresaNavegacao]') || {}).value;
+      const empresa = empresaDaFicha();
       const nova = !cfg.socnet[empresa];
       const modelo = nova && reconhecerModelo(blocos);
       if (nova && !modelo) {
@@ -781,6 +808,42 @@
     toast(`Ficha: ${cont.marcados} campo(s) preenchido(s), ${cont.mantidos} bloco(s) já preenchido(s) mantido(s)`);
   }
 
+  /**
+   * Campos obrigatórios da empresa (CONFIG.ficha.obrigatorios). Vazio = sem número maior que zero. Se o SOC
+   * mudar a tela e o campo não for encontrado, isso sai no aviso.
+   */
+  const obrigatorios = () => Object.entries(CONFIG.ficha.obrigatorios[empresaDaFicha()] || {}).map(([nome, id]) => {
+    const campo = document.getElementById(id);
+    return { nome: campo ? nome : nome + ' (campo não encontrado nesta tela)', campo, vazio: !campo || !/[1-9]/.test(campo.value) };
+  });
+
+  let avisoObrigatorios = null; // só um por vez
+  /** Aviso com os obrigatórios vazios, no lugar do anterior; sem nenhum vazio, só tira o anterior. */
+  function avisarObrigatorios(inicio) {
+    if (avisoObrigatorios) avisoObrigatorios.remove();
+    const vazios = obrigatorios().filter((o) => o.vazio).map((o) => o.nome).join(', ');
+    avisoObrigatorios = vazios ? toast(`⚠ ${inicio}: ${vazios}`, 'alerta') : null;
+  }
+
+  /** Borda vermelha nos obrigatórios vazios (outline: não desloca a tela), atualizada enquanto se digita. */
+  function destacarObrigatorios() {
+    const campos = obrigatorios();
+    for (const { campo, vazio } of campos) {
+      if (!campo) continue;
+      if (vazio) campo.style.setProperty('outline', '3px solid #d32f2f', 'important');
+      else campo.style.removeProperty('outline');
+      campo.addEventListener('input', destacarObrigatorios); // a mesma função não é registrada duas vezes
+    }
+    if (avisoObrigatorios && !campos.some((o) => o.vazio)) avisarObrigatorios();
+  }
+
+  // Ao gravar (o Ctrl+Enter clica no mesmo link) só avisa: nunca impede a gravação.
+  if (page === 'ficha') {
+    window.addEventListener('click', (e) => {
+      if (ativo() && e.target.closest('a[href*="doAcao(\'save\')"]')) avisarObrigatorios('Gravando sem medida obrigatória nesta empresa');
+    }, true);
+  }
+
   function editarFicha() {
     const a = acao('alt');
     if (!a) return false;
@@ -812,6 +875,7 @@
     if (!acao('save')) return;
     ajustarAnamnese();
     if (pendente) run('Ficha', () => { preencherFicha(); focarAnamnese(); });
+    run('Medidas obrigatórias', () => { destacarObrigatorios(); avisarObrigatorios('Preencha, é obrigatório nesta empresa'); });
   }
 
   // ---------- automações F8 ----------
@@ -893,6 +957,7 @@
       ['', '• Assinar prontuários: Ficha Clínica → Capturar digital (você captura) → PDF → assinatura.'],
       ['F7', 'Ficha Clínica: Alterar, preencher os campos normais vazios (não altera o que já está respondido) e deixar o cursor na anamnese. Empresa SOCNET nova: usa o modelo mais parecido e avisa para conferir.'],
       ['Ctrl+Enter', 'Gravar (qualquer tela com o botão Gravar).'],
+      ['', 'Empresa com medidas obrigatórias (ex.: cintura e quadril): na edição da Ficha Clínica, as vazias ficam com borda vermelha e saem num aviso, também ao gravar. Não impede de gravar.'],
       ['Enter', 'Pesquisa Avançada (088): buscar o nome/CPF digitado. Sem resultado, busca de novo com SOCNET.'],
       ['', 'A senha do certificado digital é sempre digitada por você.'],
       ['', 'O SOCFlow começa desligado a cada abertura do Chrome: ligue no botão acima.'],
