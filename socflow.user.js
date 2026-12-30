@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.10
+// @version      0.3.13
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -22,6 +22,8 @@
   const VERSAO = typeof GM_info !== 'undefined' ? GM_info.script.version : '?';
   const REPO = 'https://github.com/viniciusjpa/SOCFlow-releases';
   const INSTALAR = REPO + '/raw/refs/heads/main/socflow.user.js';
+  // Mesmo arquivo, para ler a versão publicada: o endereço acima redireciona e o navegador recusa o fetch.
+  const PUBLICADO = 'https://raw.githubusercontent.com/viniciusjpa/SOCFlow-releases/refs/heads/main/socflow.user.js';
 
   // ===================== CONFIG (edite aqui) =====================
   // Formulário SOCNET usado por várias empresas (Exame Físico Tórax, Abdômen, Exame Físico Especial).
@@ -280,7 +282,8 @@
   };
   const INTERVALO_AVISOS = 2000; // avisos empilhados somem um a um, com pelo menos este intervalo (ms)
 
-  function mostrarAviso(msg, tipo) {
+  /** `aoClicar`: o que o clique faz além de fechar (já descrito em `msg`). */
+  function mostrarAviso(msg, tipo, aoClicar) {
     const { cor, ms, css = '' } = AVISOS[tipo];
     const pilha = raizUI().getElementById('avisos');
     let fim = Date.now() + ms;
@@ -289,11 +292,11 @@
     }
     const el = document.createElement('div');
     el.textContent = 'SOCFlow: ' + msg;
-    el.title = 'Clique para fechar';
+    if (!aoClicar) el.title = 'Clique para fechar';
     el.style.cssText = 'padding:10px 14px;border-radius:6px;cursor:pointer;' +
       'font:13px/1.4 sans-serif;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);background:' + cor + ';' + css;
     el.fim = fim;
-    el.addEventListener('click', () => el.remove());
+    el.addEventListener('click', () => { el.remove(); if (aoClicar) aoClicar(); });
     pilha.append(el);
     setTimeout(() => el.remove(), fim - Date.now());
     return el;
@@ -336,6 +339,7 @@
     // Ficha Clínica (229): codPrg vem vazio ou herdado da tela anterior (ex.: 264) — vale o path.
     path.includes('cad009.do') ? 'ficha' :
     path.includes('imprimirTodosProntuarios') ? 'prontuarios' :
+    path.includes('rel009!relatorio') && isTop ? 'impressaoFicha' :
     null;
 
   /** Link <a href="javascript:doAcao('x')"> visível. */
@@ -392,7 +396,7 @@
     log('088 pronto');
   }
 
-  // ---------- assinatura digital (compartilhado: Impressão ASO e Prontuários) ----------
+  // ---------- assinatura digital (compartilhado: Impressão ASO, impressão da Ficha Clínica e Prontuários) ----------
   // Botões do assistente de assinatura (div .botaoInstalacao). O texto muda conforme a empresa
   // (no HTML o "Avançar" vem como "Assinar PDF Digitalmente"; com biometria vira "Avançar"), a classe não.
   const WIZARD = {
@@ -437,7 +441,7 @@
 
   /**
    * Abre o assistente de assinatura (botão "Capturar biometria, criar pdf e assinar digitalmente",
-   * #processoCompletoAssinar — o mesmo na Impressão ASO e nos Prontuários). Atenção: o link
+   * #processoCompletoAssinar — o mesmo nas três telas). Atenção: o link
    * vizinho capturaBiometriaDesktop() (5px) abre a "Captura Biométrica" antiga, não o assistente.
    */
   async function abrirAssinatura() {
@@ -476,6 +480,14 @@
     // A partir daqui (senha do certificado do Windows) tudo é manual.
   }
 
+  /** Assina a tela com a biometria já coletada na triagem (ou empresa que não usa): avança para "Gerar PDF". */
+  async function assinarSemCaptura() {
+    await abrirAssinatura();
+    const prox = await waitFor(() => botaoWizard('avancar') || botaoWizard('gerar'), '"Avançar"');
+    if (prox === botaoWizard('avancar')) prox.click();
+    await gerarEAssinar();
+  }
+
   // ---------- Impressão ASO (cad017.do em aba própria) ----------
   let asoImpresso = false;
   async function fluxoImpressaoAso() {
@@ -485,11 +497,7 @@
       asoImpresso = true;
       window.print();
     }
-    await abrirAssinatura();
-    // Biometria já foi coletada na triagem (ou a empresa não usa): avança para "Gerar PDF".
-    const prox = await waitFor(() => botaoWizard('avancar') || botaoWizard('gerar'), '"Avançar"');
-    if (prox === botaoWizard('avancar')) prox.click();
-    await gerarEAssinar();
+    await assinarSemCaptura();
   }
 
   // ---------- Assinar prontuários (cad225!imprimirTodosProntuarios, aba própria) ----------
@@ -878,10 +886,106 @@
     run('Medidas obrigatórias', () => { destacarObrigatorios(); avisarObrigatorios('Preencha, é obrigatório nesta empresa'); });
   }
 
+  // ---------- atalhos na barra de botões ----------
+  /** Pesquisa Avançada: clica no item dela no menu do SOC (na janela do topo, mesmo com o menu fechado). */
+  function abrirPesquisa() {
+    const item = window.top.document.querySelector('[data-link-programa][data-codprg="088"]');
+    if (!item) throw new Error('programa 088 não encontrado no menu do SOC');
+    item.click();
+  }
+
+  /** Ícone "Atendimento" da barra (submenu); existe na ficha, não no próprio ASO Rápido. */
+  const iconeAtendimento = () => [...document.querySelectorAll('img[src*="atendimento_drop_down"]')].find(visible);
+
+  /**
+   * ASO Rápido do paciente em tela: Atendimento > ASO, na barra da ficha. (O 264 do menu lateral abre a busca,
+   * sem o paciente.) O SOC cria o submenu (#divIconesOcultos) no clique do ícone; com um submenu já aberto, o
+   * clique só o fecha: por isso a 2ª tentativa. Só vale item visível: fechado, ficam os itens do último submenu.
+   * Abre, clica no item e fecha sem esperar nada: o navegador não chega a desenhar o submenu.
+   */
+  function abrirAsoDoPaciente() {
+    const icone = iconeAtendimento();
+    for (let i = 0; i < 2; i++) {
+      icone.click();
+      const aso = [...document.querySelectorAll('#divIconesOcultos a')].find((a) => norm(a.textContent) === 'ASO' && visible(a));
+      if (!aso) continue;
+      aso.click();
+      if (visible(aso)) icone.click(); // fecha
+      return;
+    }
+    throw new Error('item "ASO" não encontrado no menu Atendimento');
+  }
+
+  // Nome (dica ao passar o mouse), ícone do programa no SOC, ação e quando mostrar (além das condições de mostrarAtalhos).
+  const ICONES = '/estatico/webcontext/icones/';
+  const ATALHOS = [
+    ['Busca AV', 'loca_func.png', abrirPesquisa, () => true],
+    ['ASO rápido', 'menu_novo/aso_rapi.png', abrirAsoDoPaciente, iconeAtendimento],
+  ];
+
+  /**
+   * Botões de ATALHOS na 3ª célula da barra (#coluna3, vazia no SOC), separada da do botão editar para
+   * evitar clique errado. Só nas telas com o editar: em edição ficam de fora, para não sair sem gravar.
+   * Num shadow root pelos mesmos motivos de raizUI(). Refeitos a cada chamada (ligar/desligar).
+   */
+  function mostrarAtalhos() {
+    for (const antigo of document.querySelectorAll('socflow-atalhos')) antigo.remove();
+    const coluna = document.getElementById('coluna3');
+    if (!ativo() || isTop || !coluna || !acao('alt')) return;
+    const host = document.createElement('socflow-atalhos');
+    const css = document.createElement('style');
+    css.textContent = `:host{all:initial;display:inline-flex;gap:14px;vertical-align:middle}
+      button{height:24px;padding:0 3px;border:1px solid transparent;border-radius:4px;background:none;cursor:pointer;
+        font:bold 11px sans-serif;color:#2e7d32}
+      button:hover,button:focus-visible{border-color:#2e7d32;background:#e8f5e9}
+      img{display:block;width:22px;height:22px}
+      @media print{:host{display:none}}`;
+    host.attachShadow({ mode: 'open' }).append(css, ...ATALHOS.filter(([, , , mostrar]) => mostrar()).map(([nome, icone, abrir]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = nome;
+      const img = document.createElement('img');
+      img.src = ICONES + icone;
+      img.alt = nome;
+      b.append(img);
+      b.addEventListener('click', () => run(nome, abrir));
+      return b;
+    }));
+    coluna.append(host);
+  }
+
+  // ---------- versão publicada ----------
+  /** a < b, número a número ("0.3.9" < "0.3.10"). */
+  function versaoMenor(a, b) {
+    const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+    }
+    return false;
+  }
+
+  /** Ao ligar o SOCFlow: aviso vermelho se há versão mais nova publicada. Só lê o arquivo público. */
+  async function verificarVersao() {
+    let publicada;
+    try {
+      const r = await fetch(PUBLICADO, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      publicada = (await r.text()).match(/@version\s+(\d[\d.]*)/)[1];
+    } catch (e) {
+      log('versão publicada:', e.message);
+      toast(`não foi possível verificar se há versão mais nova (instalada: ${VERSAO})`, 'atencao');
+      return;
+    }
+    if (!versaoMenor(VERSAO, publicada)) return;
+    mostrarAviso(`⚠ versão desatualizada: instalada ${VERSAO}, disponível ${publicada}. Clique aqui para atualizar e depois recarregue o SOC (F5).`,
+      'alerta', () => window.open(INSTALAR, '_blank', 'noopener'));
+  }
+
   // ---------- automações F8 ----------
   const f8 = {
     aso: () => run('ASO', f8Aso),
     impressaoAso: () => run('Impressão ASO', fluxoImpressaoAso),
+    impressaoFicha: () => run('Impressão da Ficha Clínica', assinarSemCaptura), // rel009, em aba própria: não imprime
     prontuarios: () => run('Prontuários', fluxoProntuarios),
   };
 
@@ -954,13 +1058,15 @@
       ['F8', 'Automação da tela atual:'],
       ['', '• ASO Rápido (264): Alterar → parecer APTO → data de hoje → Gravar. F8 de novo: imprimir.'],
       ['', '• Impressão ASO: imprimir a tela → Avançar → Gerar PDF no SOCGED → Assinar → certificado → Iniciar Assinatura.'],
+      ['', '• Impressão da Ficha Clínica: o mesmo da Impressão ASO, sem imprimir.'],
       ['', '• Assinar prontuários: Ficha Clínica → Capturar digital (você captura) → PDF → assinatura.'],
       ['F7', 'Ficha Clínica: Alterar, preencher os campos normais vazios (não altera o que já está respondido) e deixar o cursor na anamnese. Empresa SOCNET nova: usa o modelo mais parecido e avisa para conferir.'],
       ['Ctrl+Enter', 'Gravar (qualquer tela com o botão Gravar).'],
       ['', 'Empresa com medidas obrigatórias (ex.: cintura e quadril): na edição da Ficha Clínica, as vazias ficam com borda vermelha e saem num aviso, também ao gravar. Não impede de gravar.'],
       ['Enter', 'Pesquisa Avançada (088): buscar o nome/CPF digitado. Sem resultado, busca de novo com SOCNET.'],
+      ['', 'Ícones na barra das telas com o botão editar (o nome aparece ao passar o mouse): "Busca AV" abre a Pesquisa Avançada (088); "ASO rápido", na ficha, abre o ASO (264) do mesmo colaborador. Não aparecem durante a edição.'],
       ['', 'A senha do certificado digital é sempre digitada por você.'],
-      ['', 'O SOCFlow começa desligado a cada abertura do Chrome: ligue no botão acima.'],
+      ['', 'O SOCFlow começa desligado a cada abertura do Chrome: ligue no botão acima. Ao ligar, ele avisa em vermelho se houver versão mais nova.'],
     ];
     const css = document.createElement('style');
     css.textContent = `
@@ -1036,7 +1142,8 @@
       definirAtivo(caixa.checked);
       mostrarEstado();
       toast(caixa.checked ? 'ligado' : 'desligado');
-      if (caixa.checked) for (const w of allFrames()) if (w.__socflow) w.__socflow.iniciar();
+      for (const w of allFrames()) if (w.__socflow) w.__socflow.iniciar();
+      if (caixa.checked) verificarVersao();
     });
     // Outra aba pode ter ligado/desligado: atualiza ao voltar para esta.
     window.addEventListener('focus', mostrarEstado);
@@ -1055,8 +1162,9 @@
     raizUI().append(css, painel, btn);
   }
 
-  /** Ações ao carregar a página (ou ao ligar o SOCFlow com ela aberta). */
+  /** Ações ao carregar a página (ou ao ligar/desligar o SOCFlow com ela aberta). */
   function iniciar() {
+    mostrarAtalhos();
     if (!ativo()) return;
     if (page === 'pesquisa') initPesquisa();
     if (page === 'aso') retomarAso();
