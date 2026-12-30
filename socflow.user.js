@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SOCFlow
 // @namespace    somesso.socflow
-// @version      0.3.13
+// @version      0.3.14
 // @description  Automação de rotinas no SOC (Pesquisa Avançada, Ficha Clínica, ASO, assinatura de PDFs)
 // @author       Vinicius Farias Freitas
 // @homepageURL  https://github.com/viniciusjpa/SOCFlow-releases
@@ -919,7 +919,7 @@
   // Nome (dica ao passar o mouse), ícone do programa no SOC, ação e quando mostrar (além das condições de mostrarAtalhos).
   const ICONES = '/estatico/webcontext/icones/';
   const ATALHOS = [
-    ['Busca AV', 'loca_func.png', abrirPesquisa, () => true],
+    ['Busca avançada', 'loca_func.png', abrirPesquisa, () => true],
     ['ASO rápido', 'menu_novo/aso_rapi.png', abrirAsoDoPaciente, iconeAtendimento],
   ];
 
@@ -964,21 +964,62 @@
     return false;
   }
 
-  /** Ao ligar o SOCFlow: aviso vermelho se há versão mais nova publicada. Só lê o arquivo público. */
-  async function verificarVersao() {
-    let publicada;
+  /** Versão publicada no GitHub (só lê o arquivo público); null se não deu para ler. */
+  async function versaoPublicada() {
     try {
       const r = await fetch(PUBLICADO, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      publicada = (await r.text()).match(/@version\s+(\d[\d.]*)/)[1];
+      return (await r.text()).match(/@version\s+(\d[\d.]*)/)[1];
     } catch (e) {
       log('versão publicada:', e.message);
-      toast(`não foi possível verificar se há versão mais nova (instalada: ${VERSAO})`, 'atencao');
-      return;
+      return null;
     }
+  }
+
+  /**
+   * Versão instalada no Tampermonkey, que pode ser mais nova que a desta página (VERSAO): depois de atualizar,
+   * só as páginas carregadas dali em diante recebem a nova. Lê a que entra num quadro oculto com um arquivo
+   * estático do SOC (um script que a página já usa, mostrado como texto). null se não deu para ler.
+   */
+  async function versaoInstalada() {
+    const estatico = [...document.scripts].map((s) => s.src).find((u) => u.startsWith(location.origin + '/WebSoc/'));
+    if (!estatico) return null;
+    const quadro = document.createElement('iframe');
+    quadro.hidden = true;
+    quadro.src = estatico;
+    raizUI().append(quadro);
+    const lida = await waitFor(() => quadro.contentWindow.__socflow.versao, 'versão instalada', 5000).catch(() => null);
+    quadro.remove();
+    return lida;
+  }
+
+  let avisoRecarregar = null; // só um por vez
+  /** Se o Tampermonkey já tem versão mais nova que a desta página, pede o F5 e devolve true. */
+  async function pedirRecarga() {
+    const instalada = await versaoInstalada();
+    if (!instalada || !versaoMenor(VERSAO, instalada)) return false;
+    document.removeEventListener('visibilitychange', aoVoltarParaAba);
+    if (avisoRecarregar) avisoRecarregar.remove();
+    avisoRecarregar = mostrarAviso(`a versão ${instalada} já está instalada, mas esta página ainda usa a ${VERSAO}. ` +
+      'Grave o que estiver aberto e aperte F5.', 'atencao');
+    return true;
+  }
+  /** Volta da aba de instalação: pede o F5 assim que a versão nova estiver instalada. */
+  function aoVoltarParaAba() {
+    if (!document.hidden) pedirRecarga();
+  }
+
+  /** Ao ligar o SOCFlow: pede o F5 se a versão nova só falta entrar na página; senão, avisa se há mais nova publicada. */
+  async function verificarVersao() {
+    const [publicada, pediu] = await Promise.all([versaoPublicada(), pedirRecarga()]);
+    if (pediu) return;
+    if (!publicada) { toast(`não foi possível verificar se há versão mais nova (instalada: ${VERSAO})`, 'atencao'); return; }
     if (!versaoMenor(VERSAO, publicada)) return;
-    mostrarAviso(`⚠ versão desatualizada: instalada ${VERSAO}, disponível ${publicada}. Clique aqui para atualizar e depois recarregue o SOC (F5).`,
-      'alerta', () => window.open(INSTALAR, '_blank', 'noopener'));
+    mostrarAviso(`⚠ versão desatualizada: instalada ${VERSAO}, disponível ${publicada}. Clique aqui para atualizar e depois aperte F5 nesta página.`,
+      'alerta', () => {
+        window.open(INSTALAR, '_blank', 'noopener');
+        document.addEventListener('visibilitychange', aoVoltarParaAba);
+      });
   }
 
   // ---------- automações F8 ----------
@@ -1000,6 +1041,7 @@
     return true;
   };
   window.__socflow = {
+    versao: VERSAO,
     page,
     iniciar,
     mostrarAviso,
@@ -1064,9 +1106,9 @@
       ['Ctrl+Enter', 'Gravar (qualquer tela com o botão Gravar).'],
       ['', 'Empresa com medidas obrigatórias (ex.: cintura e quadril): na edição da Ficha Clínica, as vazias ficam com borda vermelha e saem num aviso, também ao gravar. Não impede de gravar.'],
       ['Enter', 'Pesquisa Avançada (088): buscar o nome/CPF digitado. Sem resultado, busca de novo com SOCNET.'],
-      ['', 'Ícones na barra das telas com o botão editar (o nome aparece ao passar o mouse): "Busca AV" abre a Pesquisa Avançada (088); "ASO rápido", na ficha, abre o ASO (264) do mesmo colaborador. Não aparecem durante a edição.'],
+      ['', 'Ícones na barra das telas com o botão editar (o nome aparece ao passar o mouse): "Busca avançada" abre a Pesquisa Avançada (088); "ASO rápido", na ficha, abre o ASO (264) do mesmo colaborador. Não aparecem durante a edição.'],
       ['', 'A senha do certificado digital é sempre digitada por você.'],
-      ['', 'O SOCFlow começa desligado a cada abertura do Chrome: ligue no botão acima. Ao ligar, ele avisa em vermelho se houver versão mais nova.'],
+      ['', 'O SOCFlow começa desligado a cada abertura do Chrome: ligue no botão acima. Ao ligar, ele avisa em vermelho se houver versão mais nova; se ela já estiver instalada, pede só o F5.'],
     ];
     const css = document.createElement('style');
     css.textContent = `
